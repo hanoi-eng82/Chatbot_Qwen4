@@ -72,6 +72,19 @@ class Settings(BaseSettings):
     ollama_max_retries: int = 3
 
     # ------------------------------------------------------------------
+    # Câu hỏi
+    # ------------------------------------------------------------------
+    question_max_characters: int = 4000
+    question_answer_timeout_seconds: int = 900
+    question_router_timeout_seconds: float = 60.0
+    question_document_timeout_seconds: float = 400.0
+    question_sql_timeout_seconds: float = 200.0
+    question_max_sql_parameters: int = 20
+    question_allow_partial_hybrid_results: bool = True
+    question_max_context_characters: int = 100_000
+    question_generation_timeout_seconds: float = 400.0
+
+    # ------------------------------------------------------------------
     # Qdrant
     # ------------------------------------------------------------------
     qdrant_url: str = "http://localhost:6333"
