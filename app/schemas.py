@@ -43,14 +43,11 @@ class QuestionRequest(BaseModel):
     question: str = Field(min_length=1)
     mode: QuestionMode = QuestionMode.AUTO
     tenant_id: str = Field(default="wms", min_length=1)
-
     # Có thể giới hạn retrieval trong một tài liệu cụ thể.
     document_id: str | None = None
-
     # Dùng khi caller muốn chỉ định trực tiếp predefined query.
     sql_query_key: str | None = None
     sql_parameters: dict[str, Any] = Field(default_factory=dict)
-
     # Khi true, response trả thêm top 20 để debug retrieval.
     include_debug_information: bool = False
 
