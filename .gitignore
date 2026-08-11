@@ -18,3 +18,6 @@ __pycache__/
 
 # Thư mục chứa qdrant nội bộ
 qdrant_local_storage/
+
+# Thư mục chứa chunk
+outputs/

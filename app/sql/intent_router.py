@@ -1,12 +1,5 @@
 from __future__ import annotations
 
-"""
-1. QuestionIntentRouter
-   Nhận câu hỏi và quyết định:
-       - documents: chỉ tìm tài liệu;
-       - sql: chỉ chạy predefined SQL query;
-       - hybrid: vừa tìm tài liệu vừa chạy predefined SQL.
-"""
 import asyncio
 import inspect
 import json
@@ -203,6 +196,7 @@ class QuestionIntentRouter:
 
         Mỗi lần decide() bắt đầu, trace cũ được xóa để tránh hiểu nhầm.
         """
+        logger.debug("Tiến hành lựa chọn chế độ trả lời cho câu hỏi")
 
         # Trace cũ không còn liên quan tới câu hỏi mới. Cho nó về None
         self.last_llama_trace = None
@@ -221,12 +215,16 @@ class QuestionIntentRouter:
         # ====================================================
 
         if normalized_mode == "documents":
+
+            # Ghi log debug
+            logger.debug("Người dùng chỉ định chế độ trả lời câu hỏi bằng cách tìm kiếm tài liệu")
+
             # Documents không dùng SQL. Vì vậy đầu vào mâu thuẫn nên bị phát hiện thay vì bỏ qua âm thầm.
             if normalized_query_key is not None:
-                raise ValueError("Mode DOCUMENTS không được kèm sql_query_key.")
+                raise ValueError("Chế độ trả lời câu hỏi bằng cách tìm kiếm tài liệu không được chứa từ khóa câu truy vấn.")
 
             if normalized_parameters:
-                raise ValueError("Mode DOCUMENTS không được kèm sql_parameters.")
+                raise ValueError("Chế độ trả lời câu hỏi bằng cách tìm kiếm tài liệu không được chứa tham số cho câu truy vấn.")
 
             # Không gọi Llama. Trả về luôn cách thức sẽ trả lời câu hỏi của người dùng
             return RouteDecision(
@@ -238,47 +236,44 @@ class QuestionIntentRouter:
             )
 
         # ====================================================
-        # MODE SQL
+        # MODE SQL: NGƯỜI DÙNG CHỈ ĐỊNH TRUY VẤN DỮ LIỆU CHO CÂU HỎI ĐÓ
         # ====================================================
 
         if normalized_mode == "sql":
+
+            # Ghi log
+            logger.debug("Người dùng chỉ định chế độ trả lời câu hỏi bằng cách truy vấn dữ liệu")
             # Caller đã ép SQL nên SQL Server phải sẵn sàng.
             if not sql_enabled:
-                raise RuntimeError("Mode SQL được yêu cầu nhưng SQL Server chưa bật.")
+                raise RuntimeError("Người dùng chỉ định truy vấn dữ liệu nhưng cấu hình máy chủ SQL Server chưa bật")
 
             # ------------------------------------------------
-            # Nếu người dùng truyền vào từ khoá sql chính xác
+            # Xác định xem người dùng có truyền vào từ khóa của câu truy vấn đã được đăng ký không
             # ------------------------------------------------
-
             if normalized_query_key is not None:
                 # Kiểm tra key SQL này đã được đăng ký trong hệ thống chưa.
                 self._require_registered_query(normalized_query_key)
+
+                # Nếu tồn tại câu truy vấn đã đăng ký trước thì sử dụng nó
+                logger.debug("Người dùng chỉ định câu truy vấn đã được đăng ký trước hợp lệ")
 
                 # Không gọi Llama vì caller đã chọn query.
                 return RouteDecision(
                     route="sql",
                     query_key=normalized_query_key,
                     parameters=normalized_parameters,
-                    reason=("Caller ép mode SQL và chỉ định predefined query."),
+                    reason=("Caller ép mode SQL và chỉ định câu truy vấn đã đăng ký trước."),
                     confidence=1.0,
                 )
 
             # ------------------------------------------------
-            # Khi người dùng không truywwfn vào tên sql, cho phép llama chọn câu truy vấn dựa vào câu hỏi
+            # LLAMA tự chọn câu truy vấn dựa vào độ tương thích của câu hỏi và mô tả của các câu truy vấn
             # ------------------------------------------------
-
-            # Llama chỉ được chọn route sql.
-            # Nhiệm vụ chính của Llama ở đây là:
-            # 1. chọn query_key từ catalog;
-            # 2. trích parameter từ câu hỏi.
             automatic = await self._decide_with_llama(question=normalized_question, allowed_routes={"sql"}, forced_query_key=None)
 
-            # SQL mode bắt buộc phải có key.
+            # Nếu không tìm được câu truy vấn hợp lệ thì thông báo lỗi, còn nếu tìm được thì trả về chế độ trả lời câu hỏi
             if automatic.query_key is None:
-                raise ValueError(
-                    "Mode SQL nhưng router không chọn được query_key "
-                    "hợp lệ. Hãy cung cấp sql_query_key."
-                )
+                raise ValueError("Mode SQL nhưng LLAMA không chọn được câu truy vấn hợp lệ. Hãy cung cấp từ khóa của câu truy vấn đã được đăng ký.")
 
             # Parameter caller ghi đè parameter Llama.
             #
@@ -304,21 +299,22 @@ class QuestionIntentRouter:
         # ====================================================
 
         if normalized_mode == "hybrid":
-            # HYBRID luôn có document branch.
-            # query_key quyết định có chạy thêm SQL không.
+            # HYBRID luôn có document branch. query_key quyết định có chạy thêm SQL không.
 
             # ------------------------------------------------
             # SQL chưa bật
             # ------------------------------------------------
 
+            # Nếu hệ thống chưa cấu hình bật chức năng SQL thì các yêu cầu liên quan đến truy vấn dữ liệu báo lỗi
             if not sql_enabled:
-                # Caller đã gửi key nghĩa là caller yêu cầu SQL thật.
+
+                # Nếu người dùng truyền từ khóa câu truy vấn, thì có nghĩa là yêu cầu truy vấn, nhwung SQL chưa bật thì báo lỗi
                 if normalized_query_key is not None:
-                    raise RuntimeError("HYBRID có sql_query_key nhưng SQL Server chưa bật.")
+                    raise RuntimeError("Phát hiện từ khóa câu truy vấn được cung cấp nhưng SQL Server chưa bật.")
 
                 # Parameter không có key để sử dụng là input mâu thuẫn.
                 if normalized_parameters:
-                    raise ValueError("HYBRID có sql_parameters nhưng SQL Server chưa bật và không có sql_query_key.")
+                    raise ValueError("Phát hiện có tham số câu truy vấn nhưng không cung cấp từ kháo câu truy vấn và SQL Server chưa bật.")
 
                 # Vẫn giữ route=hybrid nhưng query_key=None.
                 # QuestionAnsweringService sẽ chỉ chạy documents.
@@ -331,10 +327,10 @@ class QuestionIntentRouter:
                 )
 
             # ------------------------------------------------
-            # HYBRID có explicit query key
+            # Xử lý khi người dùng chỉ định câu truy vấn
             # ------------------------------------------------
-
             if normalized_query_key is not None:
+                # Kiểm tra xe từ khóa này có khớp với câu truy vấn đã được đăng ký hay không
                 self._require_registered_query(normalized_query_key)
 
                 # Không gọi Llama.
@@ -342,35 +338,19 @@ class QuestionIntentRouter:
                     route="hybrid",
                     query_key=normalized_query_key,
                     parameters=normalized_parameters,
-                    reason=(
-                        "Caller yêu cầu HYBRID và chỉ định "
-                        "predefined SQL query."
-                    ),
+                    reason="Người dùng chỉ định chế độ trả lời HYBRID và cung cấp từ khóa câu truy vấn để truy avasn CSDL.",
                     confidence=1.0,
                 )
 
             # ------------------------------------------------
-            # HYBRID không có explicit query key
+            # Nếu người dùng không chỉ định sql, thì llama tự động xem có cần gọi sql không
             # ------------------------------------------------
 
             # Llama xác định có cần SQL bổ sung không.
-            automatic = await self._decide_with_llama(
-                question=normalized_question,
-                allowed_routes={
-                    "documents",
-                    "sql",
-                    "hybrid",
-                },
-                forced_query_key=None,
-            )
+            automatic = await self._decide_with_llama(question=normalized_question, allowed_routes=_ALLOWED_ROUTES, forced_query_key=None)
 
             # Llama chọn SQL hoặc hybrid và có key:
-            # giữ route bên ngoài là hybrid vì caller đã ép hybrid.
-            if (
-                automatic.route
-                in {"sql", "hybrid"}
-                and automatic.query_key is not None
-            ):
+            if (automatic.route in {"sql", "hybrid"} and automatic.query_key is not None):
                 return RouteDecision(
                     route="hybrid",
                     query_key=automatic.query_key,
@@ -378,49 +358,37 @@ class QuestionIntentRouter:
                         **automatic.parameters,
                         **normalized_parameters,
                     },
-                    reason=(
-                        "Caller yêu cầu HYBRID; router chọn thêm SQL. "
-                        + automatic.reason
-                    ),
+                    reason= "Người dùng chỉ định chế độ trả lời HYBRID; LLAMA bổ sung thêm truy vấn dữ liệu. "+ automatic.reason,
                     confidence=automatic.confidence,
                 )
 
-            # Llama chọn documents hoặc không tìm được key:
-            # hybrid chỉ chạy document branch.
+            # Llama chọn documents hoặc không tìm được key: hybrid chỉ chạy mỗi nahnhs trả lời câu hỏi dựa trên tài liệu đã có.
             return RouteDecision(
                 route="hybrid",
                 query_key=None,
                 parameters={},
                 reason=(
-                    "Caller yêu cầu HYBRID nhưng router không chọn "
-                    "được SQL query đủ an toàn; chỉ chạy tài liệu. "
+                    "Người dùng chỉ địn chế độ trả lời câu hỏi HYBRID nhưng LLAMA không chọn được SQL query đủ an toàn; chỉ chạy tài liệu. "
                     + automatic.reason
                 ),
                 confidence=automatic.confidence,
             )
 
         # ====================================================
-        # MODE AUTO
+        # MODE AUTO: Mặc định LLAMA sẽ tự chọn cách trả lời nếu người dùng không chỉ định
         # ====================================================
 
-        # ----------------------------------------------------
-        # AUTO có explicit query key
-        # ----------------------------------------------------
-
+        # NẾu người dùng truyền vào từ khóa đúng của các danh sách câu truy vấn đã đăng ký
         if normalized_query_key is not None:
             if not sql_enabled:
-                raise RuntimeError(
-                    "AUTO nhận sql_query_key nhưng SQL Server chưa bật."
-                )
+                raise RuntimeError("Người dùng truyền từ khóa câu truy vấn nhưng cấu hình SQL Server chưa bật.")
 
-            # Key caller phải nằm trong allowlist.
-            self._require_registered_query(
-                normalized_query_key
-            )
+            # Tìm xem từ khóa người dùng cung cấp có khớp với câu truy vấn nào đã dăng ký trước không
+            self._require_registered_query(normalized_query_key)
 
-            # Key đã bị khóa.
-            # Llama chỉ quyết định:
-            # - sql: chỉ dữ liệu;
+            # Đã có key của câu truy vấn hợp lệ rồi
+            # Llama chỉ quyết định cuối cùng:
+            # - sql: chỉ chạy mỗi dữ liệu;
             # - hybrid: dữ liệu + tài liệu.
             automatic = await self._decide_with_llama(
                 question=normalized_question,
@@ -443,8 +411,7 @@ class QuestionIntentRouter:
                     **normalized_parameters,
                 },
                 reason=(
-                    "AUTO có query_key do caller chỉ định; "
-                    "Llama chỉ chọn SQL hoặc HYBRID. "
+                    "LLAMA toàn quyền quyết định chế cách thức trả lười câu hỏi."
                     + automatic.reason
                 ),
                 confidence=automatic.confidence,
@@ -456,10 +423,7 @@ class QuestionIntentRouter:
 
         if not sql_enabled:
             if normalized_parameters:
-                raise ValueError(
-                    "AUTO có sql_parameters nhưng SQL Server chưa bật "
-                    "và không có sql_query_key."
-                )
+                raise ValueError("AUTO có sql_parameters nhưng SQL Server chưa bật và không có sql_query_key.")
 
             # Không gọi Llama vì SQL không thể chạy.
             return RouteDecision(
@@ -479,30 +443,18 @@ class QuestionIntentRouter:
         # Llama được phép chọn cả ba route.
         automatic = await self._decide_with_llama(
             question=normalized_question,
-            allowed_routes={
-                "documents",
-                "sql",
-                "hybrid",
-            },
+            allowed_routes=_ALLOWED_ROUTES,
             forced_query_key=None,
         )
 
         # SQL/hybrid trong AUTO cần vượt confidence threshold.
-        if automatic.route in {
-            "sql",
-            "hybrid",
-        }:
-            minimum_confidence = (
-                self._minimum_sql_confidence()
-            )
+        if automatic.route in {"sql", "hybrid"}:
+            # LẤy ngưỡng mà cho phép modle chọn sử dụng SQL
+            minimum_confidence = self._minimum_sql_confidence()
 
-            if (
-                automatic.confidence
-                < minimum_confidence
-            ):
+            if (automatic.confidence < minimum_confidence):
                 logger.info(
-                    "SQL confidence %.3f thấp hơn threshold %.3f; "
-                    "fallback documents.",
+                    "Kết quả đánh giá từ LLAMA sử dụng SQL có điểm số %.3f thấp hơn ngưỡng %.3f; Chỉ trả lời câu hỏi dựa trên tài liệu",
                     automatic.confidence,
                     minimum_confidence,
                 )
@@ -512,8 +464,8 @@ class QuestionIntentRouter:
                     query_key=None,
                     parameters={},
                     reason=(
-                        "Router có dấu hiệu SQL nhưng confidence thấp; "
-                        "fallback tài liệu. "
+                        "Router có dấu hiệu SQL nhưng điểm đánh giá thấp; "
+                        "chỉ sử dụng tài liệu. "
                         + automatic.reason
                     ),
                     confidence=automatic.confidence,
@@ -522,8 +474,7 @@ class QuestionIntentRouter:
         # Caller có thể cung cấp parameters dù không cung cấp key.
         # Chỉ merge khi Llama thực sự chọn SQL/hybrid và có key.
         if (
-            automatic.route
-            in {"sql", "hybrid"}
+            automatic.route in {"sql", "hybrid"}
             and automatic.query_key is not None
             and normalized_parameters
         ):
@@ -556,7 +507,8 @@ class QuestionIntentRouter:
         6. Validate JSON Llama.
         7. Lưu trace để main in ra.
         """
-
+        # logger
+        logger.debug("LLAMA tự động lựa chọn câu truy vấn và các tham số đi kèm dựa trên câu hỏi người dùng")
         # allowed_routes không được rỗng và phải nằm trong allowlist.
         if (not allowed_routes or not allowed_routes.issubset( _ALLOWED_ROUTES)):
             raise ValueError("allowed_routes không hợp lệ.")
@@ -571,6 +523,8 @@ class QuestionIntentRouter:
         if not safe_catalog:
             # Nếu có chế độ document thì chuyển sang document và thông báo không thể sử dụng SQL
             if "documents" in allowed_routes:
+                # Ghi log
+                logger.warning("Danh sách câu truy vấn đăng ký trước trống, chế độ trả lời câu hỏi chuyển sang tìm kiếm dữ liệu từ tài liệu đã có")
                 decision = RouteDecision(
                     route="documents",
                     query_key=None,
@@ -594,16 +548,15 @@ class QuestionIntentRouter:
 
                 return decision
 
-            raise RuntimeError("Cần chọn SQL nhưng danh sách câu truy vấn đang rỗng.")
+            raise RuntimeError("Cần chọn SQL nhưng danh sách câu truy vấn đăng ký trước đang rỗng.")
 
         # Nếu người dùng truyền vào từ khoá câu truy vấn, tiến hành tìm kiếm trong danh sách khai báo có câu truy vấn này không
         if forced_query_key is not None:
+            logger.debug(f"Người dùng truyền vào từ khóa, tiến hành tìm kiếm câu truy vấn đã đăng ký trước với từ khóa: {forced_query_key}")
             self._require_registered_query(forced_query_key)
 
         # Chuyển set chứa các loại ["document", "sql", "hybrid"] thành chuỗi để đưa vào prompt.
-        allowed_routes_text = ", ".join(
-            sorted(allowed_routes)
-        )
+        allowed_routes_text = ", ".join(sorted(allowed_routes))
 
         # Quy tắc riêng khi người dùng đã chỉ định trực tiếp câu lệnh sql
         forced_key_rule = (
@@ -683,48 +636,31 @@ class QuestionIntentRouter:
         try:
             # Timeout riêng cho intent router.
             async with asyncio.timeout(self._router_timeout_seconds()):
-                router_output = (
-                    await self.ollama_client
-                    .chat_json(
-                        messages=[
-                            {   # Đưa ra luật và nhiệm vụ cấp cao nhất để model tuân theo
-                                "role": "system",
-                                "content": (system_message),
-                            },
-                            {  # Câu hỏi cần model lựa chọn
-                                "role": "user",
-                                "content": (user_message),
-                            },
-                        ],
-                        json_schema=(
-                            ROUTER_JSON_SCHEMA
-                        ),
-                        temperature=0.0,   # Không cho phép model sáng tạo câu trả lời
-                    )
-                )
+                router_output = await self.ollama_client.chat_json(
+                                    messages=[
+                                        {   # Đưa ra luật và nhiệm vụ cấp cao nhất để model tuân theo
+                                            "role": "system",
+                                            "content": (system_message),
+                                        },
+                                        {  # Câu hỏi cần model lựa chọn chế độ trả lời
+                                            "role": "user",
+                                            "content": (user_message),
+                                        },
+                                    ],
+                                    json_schema= ROUTER_JSON_SCHEMA,
+                                    temperature=0.0,   # Không cho phép model sáng tạo câu trả lời
+                                )
 
-            # Python kiểm tra JSON Llama.
-            validated = (
-                self._validate_llama_decision(
-                    router_output=(router_output),
-                    allowed_routes=(allowed_routes),
-                    forced_query_key=(forced_query_key),
-                )
-            )
 
-            elapsed = (
-                time.perf_counter()
-                - started_at
-            )
+            # Xác thực lại nội dung llama lựa chọn
+            validated = self._validate_llama_decision(router_output= router_output, allowed_routes= allowed_routes, forced_query_key= forced_query_key)
+
+            elapsed = time.perf_counter() - started_at
 
             # Lưu trace thành công.
             self.last_llama_trace = RouterLlamaTrace(
-                allowed_routes=sorted(
-                    allowed_routes
-                ),
-                forced_query_key=(
-                    forced_query_key
-                ),
+                allowed_routes=sorted(allowed_routes),
+                forced_query_key= forced_query_key,
                 safe_catalog=safe_catalog,
                 system_message=system_message,
                 user_message=user_message,
@@ -737,19 +673,12 @@ class QuestionIntentRouter:
             return validated
 
         except Exception as exception:
-            elapsed = (
-                time.perf_counter()
-                - started_at
-            )
+            elapsed = time.perf_counter() - started_at
 
             # Lưu trace lỗi.
             self.last_llama_trace = RouterLlamaTrace(
-                allowed_routes=sorted(
-                    allowed_routes
-                ),
-                forced_query_key=(
-                    forced_query_key
-                ),
+                allowed_routes=sorted(allowed_routes),
+                forced_query_key= forced_query_key,
                 safe_catalog=safe_catalog,
                 system_message=system_message,
                 user_message=user_message,
@@ -764,29 +693,20 @@ class QuestionIntentRouter:
 
             # AUTO/HYBRID có documents thì fallback an toàn.
             if "documents" in allowed_routes:
-                logger.exception(
-                    "Llama router lỗi; fallback documents."
-                )
+                logger.exception("LLAMA xảy ra lỗi khi quyết định chọn chế độ trả lời câu hỏi, chuyển sang chế độ trả ời câu hỏi dựa trên tìm kiếm tài liệu")
 
                 decision = RouteDecision(
                     route="documents",
                     query_key=None,
                     parameters={},
-                    reason=(
-                        "Llama router lỗi; fallback an toàn "
-                        "sang tài liệu."
-                    ),
+                    reason= "Llama router lỗi; fallback an toàn sang tài liệu.",
                     confidence=0.0,
                 )
 
                 # Cập nhật trace với quyết định fallback cuối.
                 self.last_llama_trace = RouterLlamaTrace(
-                    allowed_routes=sorted(
-                        allowed_routes
-                    ),
-                    forced_query_key=(
-                        forced_query_key
-                    ),
+                    allowed_routes=sorted(allowed_routes),
+                    forced_query_key=forced_query_key,
                     safe_catalog=safe_catalog,
                     system_message=system_message,
                     user_message=user_message,
@@ -826,54 +746,24 @@ class QuestionIntentRouter:
             return self._safe_fallback(allowed_routes, "Router output không phải JSON object.")
 
         # Lấy route, mặc định documents.
-        route = str(
-            router_output.get(
-                "route",
-                "documents",
-            )
-        ).strip().lower()
+        route = str(router_output.get("route", "documents")).strip().lower()
 
         # Route phải nằm trong allowed_routes của lần gọi.
         if route not in allowed_routes:
-            return self._safe_fallback(
-                allowed_routes,
-                (
-                    f"Router trả route {route!r} "
-                    "ngoài allowed_routes."
-                ),
-            )
+            logger.warning(f"Chế độ trả lời câu hỏi từ LLAMA trả chế độ {route!r} ngoài danh sách các chế độ cho phép thực hiện.")
+            return self._safe_fallback(allowed_routes, f"Chế độ trả lời câu hỏi từ LLAMA trả chế độ {route!r} ngoài danh sách các chế độ cho phép thực hiện.")
 
         # Chuẩn hóa reason.
-        reason = str(
-            router_output.get(
-                "reason",
-                "",
-            )
-        ).strip()
+        reason = str(router_output.get("reason", "")).strip()
 
         if not reason:
-            reason = (
-                "Router không cung cấp lý do."
-            )
+            reason = ("Router không cung cấp lý do.")
 
         # Chuẩn hóa confidence.
-        confidence = (
-            self._normalize_confidence(
-                router_output.get(
-                    "confidence",
-                    0.0,
-                )
-            )
-        )
+        confidence = self._normalize_confidence(router_output.get("confidence", 0.0))
 
         # Chuẩn hóa parameter.
-        parameters = (
-            self._normalize_parameters(
-                router_output.get(
-                    "parameters"
-                )
-            )
-        )
+        parameters = self._normalize_parameters(router_output.get("parameters"))
 
         # Documents không được mang query key hoặc parameters.
         if route == "documents":
@@ -886,16 +776,9 @@ class QuestionIntentRouter:
             )
 
         # SQL/hybrid phải có query_key string.
-        raw_query_key = (
-            router_output.get(
-                "query_key"
-            )
-        )
+        raw_query_key = router_output.get("query_key")
 
-        if not isinstance(
-            raw_query_key,
-            str,
-        ):
+        if not isinstance(raw_query_key, str):
             return self._safe_fallback(
                 allowed_routes,
                 (
@@ -1117,15 +1000,18 @@ class QuestionIntentRouter:
 
         try:
             # Lấy câu truy vấn được khai báo trước với từ khoá là: query_key
-            return self.query_registry.get(query_key)
-        except KeyError:
-            # Giữ KeyError để caller biết key không tồn tại.
-            raise
+            query= self.query_registry.get(query_key)
+
         except Exception as exception:
+            logger.error(f"Xảy ra lỗi trong lúc tìm kiếm câu truy vấn được đăng ký trước với từ khóa:{query_key} - {str(exception)}")
             # Lỗi registry khác được mô tả rõ.
-            raise RuntimeError(
-                f"Xảy ra lỗi khi tìm kiếm lệnh truy vấn với từ khoá: {query_key!r}."
-            ) from exception
+            raise RuntimeError(f"Xảy ra lỗi khi tìm kiếm lệnh truy vấn với từ khoá: {query_key!r}.") from exception
+        
+        if query is None:
+            logger.warning("Câu truy vấn chưa được đăng ký với từ khóa: %s", query_key)
+            raise KeyError(f"Câu truy vấn chưa được đăng ký: {query_key!r}" )
+
+        return query
 
     def _normalize_question(self, question: str) -> str:
         """

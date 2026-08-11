@@ -143,6 +143,7 @@ class QuestionAnsweringService:
             raise QuestionPipelineTimeoutError(f"Quá trình xử lý câu hỏi vượt quá {total_timeout:.1f} giây.") from exception
         except Exception as exception:
             # Không đưa stack trace kỹ thuật vào answer cho người dùng.
+            logger.error(f"Lỗi không xác định trong quá trình xử lý câu hỏi: {str(exception)}")
             # Nhưng exception chain vẫn giữ để log server debug.
             raise RuntimeError(f"Lỗi không xác định trong quá trình xử lý câu hỏi: {str(exception)}") from exception
 
@@ -166,20 +167,20 @@ class QuestionAnsweringService:
         """
 
         # ----------------------------------------------------
-        # BƯỚC 0: CHUẨN HÓA REQUEST (TIỀN XỬ LÝ ĐẦU VÀO TỪ NGƯỜI DÙNG)
+        # CHUẨN HÓA REQUEST (TIỀN XỬ LÝ ĐẦU VÀO TỪ NGƯỜI DÙNG)
         # ----------------------------------------------------
         question = self._normalize_question(request.question)
         tenant_id = self._normalize_required_string(request.tenant_id, field_name="tenant_id", maximum_characters=200)
         document_id = self._normalize_optional_string(request.document_id, field_name="document_id", maximum_characters=500)
 
         # ----------------------------------------------------
-        # BƯỚC 1: INTENT ROUTER (LỰA CHỌN CHẾ ĐỘ TRẢ LỜI CÂU HỎI)
+        # INTENT ROUTER (LỰA CHỌN CHẾ ĐỘ TRẢ LỜI CÂU HỎI)
         # ----------------------------------------------------
 
         # Router có timeout riêng. Timeout này phải bé hơn timeout tổng
         route_decision = await self._run_stage(
             stage_name="intent_router",
-            timeout_seconds=self._get_timeout_setting("question_router_timeout_seconds", default=60.0),
+            timeout_seconds=self._get_timeout_setting("router_timeout_seconds", default=100.0),
             awaitable=self.intent_router.decide(
                 question=question,
                 mode=request.mode,
@@ -998,7 +999,7 @@ class QuestionAnsweringService:
         # Mặc định nếu người dùng không chỉ định chế độ trả lời câu hỏi thì là hybrid
         mode = getattr(request, "mode", None)
         if mode is None:
-            mode = _ALLOWED_ROUTES["hybrid"]
+            mode = "hybrid"
 
         # Hỗ trợ cả Enum và string để service vẫn an toàn
         # nếu được gọi trực tiếp ngoài FastAPI/Pydantic.
@@ -1026,10 +1027,7 @@ class QuestionAnsweringService:
         # Nếu họ chỉ định các tham số cho câu sql thì lấy luôn
         sql_parameters = getattr(request, "sql_parameters", None)
 
-        if (
-            sql_parameters is not None
-            and not isinstance(sql_parameters, Mapping)
-        ):
+        if (sql_parameters is not None and not isinstance(sql_parameters, Mapping)):
             raise TypeError("Tham số cho câu truy vấn truyền vào phải là Mapping hoặc None.")
 
         # Xác thực tham số mà người dùng truyền vào
@@ -1070,7 +1068,7 @@ class QuestionAnsweringService:
         # Validate các timeout ngay lúc startup.
         self._get_timeout_setting("question_answer_timeout_seconds", default=300.0, allow_none=True)
 
-        self._get_timeout_setting("question_router_timeout_seconds", default=60.0)
+        self._get_timeout_setting("router_timeout_seconds", default=60.0)
 
         self._get_timeout_setting("question_document_timeout_seconds", default=120.0)
 
@@ -1493,7 +1491,7 @@ TEST_CASES: list[RealQuestionTestCase] = [
         sql_query_key=None,
         sql_parameters={},
         include_debug=True,
-        enabled=True,
+        enabled=False,
     ),
 
     # --------------------------------------------------------
@@ -1503,14 +1501,14 @@ TEST_CASES: list[RealQuestionTestCase] = [
     # Router/Llama tự chọn documents, sql hoặc hybrid.
     RealQuestionTestCase(
         name="AUTO - router tự quyết định",
-        question="Robot AGV-01 hiện đang ở trạng thái nào?",
+        question="tìm kiếm vị trí thùng A3-1 cho tôi",
         tenant_id="viva_factory",
-        mode=QuestionMode.AUTO,
+        mode=QuestionMode.AUTO, 
         document_id=None,
         sql_query_key=None,
         sql_parameters={},
         include_debug=True,
-        enabled=False,
+        enabled=True,
     ),
 
     # --------------------------------------------------------
