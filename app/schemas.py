@@ -6,6 +6,7 @@ Các schema Pydantic dùng chung cho API và các tầng dịch vụ.
 
 from enum import Enum
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,6 +40,19 @@ class QuestionRequest(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+     # ID duy nhất của request.
+    # Giúp chống việc client retry tạo hai câu hỏi giống nhau.
+    request_id: UUID = None
+
+    # ID của cuộc hội thoại hiện tại.
+    # Mỗi cửa sổ chat nên có một conversation_id.
+    conversation_id: UUID = None
+
+    # Người dùng đang chat.
+    # Trong production tốt nhất lấy từ JWT/session,
+    # không nên tin user_id do frontend tự truyền.
+    user_id: str = None
 
     question: str = Field(min_length=1)
     mode: QuestionMode = QuestionMode.AUTO
@@ -121,9 +135,7 @@ class QuestionResponse(BaseModel):
     insufficient_context: bool
     citations: list[AnswerCitation] = Field(default_factory=list)
 
-    top_five_documents: list[RetrievedChunkResponse] = Field(
-        default_factory=list
-    )
+    top_five_documents: list[RetrievedChunkResponse] = Field(default_factory=list)
 
     sql_result: SqlExecutionResponse | None = None
 
