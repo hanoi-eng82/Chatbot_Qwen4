@@ -136,7 +136,6 @@ class QuestionResponse(BaseModel):
     citations: list[AnswerCitation] = Field(default_factory=list)
 
     top_five_documents: list[RetrievedChunkResponse] = Field(default_factory=list)
-
     sql_result: SqlExecutionResponse | None = None
 
     # Chỉ có khi request bật include_debug_information.

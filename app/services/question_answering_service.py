@@ -28,7 +28,7 @@ HYBRID
 ------
 Question
     -> Document branch  ─┐
-                         ├-> ghép context -> Llama -> QuestionResponse
+                        ├-> ghép context -> Llama -> QuestionResponse
     -> SQL branch       ─┘
 """
 import asyncio
@@ -1501,7 +1501,7 @@ TEST_CASES: list[RealQuestionTestCase] = [
     # Router/Llama tự chọn documents, sql hoặc hybrid.
     RealQuestionTestCase(
         name="AUTO - router tự quyết định",
-        question="tìm kiếm vị trí thùng A3-1 cho tôi",
+        question="Vị trí thùng A3-1 hiện đang ở đâu",
         tenant_id="viva_factory",
         mode=QuestionMode.AUTO, 
         document_id=None,
@@ -1728,6 +1728,14 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    """
+    Nếu là dạng câu hỏi kép nhiệm vụ thì model chưa xử lý tốt
+    Ví dụ hãy làm việc a và xử lý việc b
+    2 công việc trong 1 câu hỏi, ta phải gửi câu này vào model cho nó phân tích và tách ra thành 2 câu hỏi riêng và xử lý riêng
+    - làm việc a: Xử lý công việc này
+    - xử lý việc b: 
+    Sau đó ta gộp lại kết quả của 2 công việc này
+    """
     try:
         # Chỉ dùng đúng một event loop.
         asyncio.run(main())

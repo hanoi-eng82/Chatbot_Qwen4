@@ -8,6 +8,7 @@ import math
 import sys
 import time
 import unicodedata
+from contextvars import ContextVar
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any, TypeVar
@@ -178,11 +179,18 @@ class QuestionIntentRouter:
         self.settings = settings
 
         # Lưu trace gần nhất để main/debug endpoint có thể xem.
-        self.last_llama_trace: RouterLlamaTrace | None = None
+        # Mỗi asyncio task/request có trace riêng.
+        self._trace_context: ContextVar[RouterLlamaTrace | None] = ContextVar("question_intent_router_trace", default=None)
 
         # Phát hiện cấu hình sai ngay khi tạo router.
         self._validate_configuration()
 
+
+    @property
+    def last_llama_trace(self) -> RouterLlamaTrace | None:
+        """Giữ API đọc trace tương tự code cũ, nhưng concurrent-safe."""
+        return self._trace_context.get()
+    
     async def decide(self, question: str, mode: QuestionMode, explicit_query_key: str | None = None, explicit_parameters: Mapping[str, Any] | None = None) -> RouteDecision:
         """
         Chọn route theo thứ tự:
@@ -199,7 +207,7 @@ class QuestionIntentRouter:
         logger.debug("Tiến hành lựa chọn chế độ trả lời cho câu hỏi")
 
         # Trace cũ không còn liên quan tới câu hỏi mới. Cho nó về None
-        self.last_llama_trace = None
+        self._trace_context.set(None)
 
         # Chuẩn hóa câu hỏi, mode, key gọi sql và các tham số có thể có
         normalized_question = self._normalize_question(question)
@@ -534,16 +542,18 @@ class QuestionIntentRouter:
                 )
 
                 # Ghi lại thông tin lần gọi llama mới nhất
-                self.last_llama_trace = RouterLlamaTrace(
-                    allowed_routes=sorted(allowed_routes),
-                    forced_query_key=(forced_query_key),
-                    safe_catalog=[],
-                    system_message="",
-                    user_message="",
-                    raw_output=None,
-                    validated_decision=decision,
-                    elapsed_seconds=0.0,
-                    error=("Danh sách câu truy vấn rỗng; không gọi Llama."),
+                self._trace_context.set(
+                    RouterLlamaTrace(
+                        allowed_routes=sorted(allowed_routes),
+                        forced_query_key=forced_query_key,
+                        safe_catalog=[],
+                        system_message="",
+                        user_message="",
+                        raw_output=None,
+                        validated_decision=decision,
+                        elapsed_seconds=0.0,
+                        error="Catalog rỗng; không gọi Llama.",
+                    )
                 )
 
                 return decision
@@ -658,16 +668,18 @@ class QuestionIntentRouter:
             elapsed = time.perf_counter() - started_at
 
             # Lưu trace thành công.
-            self.last_llama_trace = RouterLlamaTrace(
-                allowed_routes=sorted(allowed_routes),
-                forced_query_key= forced_query_key,
-                safe_catalog=safe_catalog,
-                system_message=system_message,
-                user_message=user_message,
-                raw_output=router_output,
-                validated_decision=validated,
-                elapsed_seconds=elapsed,
-                error=None,
+            self._trace_context.set(
+                RouterLlamaTrace(
+                    allowed_routes=sorted(allowed_routes),
+                    forced_query_key=forced_query_key,
+                    safe_catalog=safe_catalog,
+                    system_message=system_message,
+                    user_message=user_message,
+                    raw_output=router_output,
+                    validated_decision=validated,
+                    elapsed_seconds=elapsed,
+                    error=None,
+                )
             )
 
             return validated
@@ -676,19 +688,21 @@ class QuestionIntentRouter:
             elapsed = time.perf_counter() - started_at
 
             # Lưu trace lỗi.
-            self.last_llama_trace = RouterLlamaTrace(
-                allowed_routes=sorted(allowed_routes),
-                forced_query_key= forced_query_key,
-                safe_catalog=safe_catalog,
-                system_message=system_message,
-                user_message=user_message,
-                raw_output=None,
-                validated_decision=None,
-                elapsed_seconds=elapsed,
-                error=(
-                    f"{type(exception).__name__}: "
-                    f"{exception}"
-                ),
+            self._trace_context.set(
+                RouterLlamaTrace(
+                    allowed_routes=sorted(allowed_routes),
+                    forced_query_key=forced_query_key,
+                    safe_catalog=safe_catalog,
+                    system_message=system_message,
+                    user_message=user_message,
+                    raw_output=None,
+                    validated_decision=None,
+                    elapsed_seconds=elapsed,
+                    error=(
+                        f"{type(exception).__name__}: "
+                        f"{exception}"
+                    )
+                )
             )
 
             # AUTO/HYBRID có documents thì fallback an toàn.
@@ -704,24 +718,35 @@ class QuestionIntentRouter:
                 )
 
                 # Cập nhật trace với quyết định fallback cuối.
-                self.last_llama_trace = RouterLlamaTrace(
+                self._trace_context.set(
+                    RouterLlamaTrace(
+                        allowed_routes=sorted(allowed_routes),
+                        forced_query_key=forced_query_key,
+                        safe_catalog=safe_catalog,
+                        system_message=system_message,
+                        user_message=user_message,
+                        raw_output=None,
+                        validated_decision=decision,
+                        elapsed_seconds=elapsed,
+                        error=f"{type(exception).__name__}: {exception}",
+                    )
+                )
+
+                return decision
+
+            self._trace_context.set(
+                RouterLlamaTrace(
                     allowed_routes=sorted(allowed_routes),
                     forced_query_key=forced_query_key,
                     safe_catalog=safe_catalog,
                     system_message=system_message,
                     user_message=user_message,
                     raw_output=None,
-                    validated_decision=decision,
+                    validated_decision=None,
                     elapsed_seconds=elapsed,
-                    error=(
-                        f"{type(exception).__name__}: "
-                        f"{exception}"
-                    ),
+                    error=f"{type(exception).__name__}: {exception}",
                 )
-
-                return decision
-
-            # SQL-only không được fallback documents.
+            )
             raise
 
     def _validate_llama_decision(self, router_output: Any, allowed_routes: set[str], forced_query_key: str | None) -> RouteDecision:
@@ -765,6 +790,10 @@ class QuestionIntentRouter:
         # Chuẩn hóa parameter.
         parameters = self._normalize_parameters(router_output.get("parameters"))
 
+        # Nếu truyền vào query_key thì sử dụng nó, nếu không lấy query_key từ llama lựa chọn để kiểm
+    
+        # parameters = self._validate_parameter_names(query_key= forced_query_key, parameters= parameters)
+
         # Documents không được mang query key hoặc parameters.
         if route == "documents":
             return RouteDecision(
@@ -792,48 +821,21 @@ class QuestionIntentRouter:
         query_key = raw_query_key.strip()
 
         if not query_key:
-            return self._safe_fallback(
-                allowed_routes,
-                (
-                    "Router chọn SQL/HYBRID nhưng "
-                    "query_key đang rỗng."
-                ),
-                confidence=confidence,
-            )
+            return self._safe_fallback(allowed_routes, "Router chọn SQL/HYBRID nhưng query_key đang rỗng.", confidence=confidence)
 
         # Caller đã khóa key thì Llama không được đổi.
-        if (
-            forced_query_key is not None
-            and query_key
-            != forced_query_key
-        ):
-            logger.warning(
-                "Llama đổi forced key %s thành %s; "
-                "Python giữ key caller.",
-                forced_query_key,
-                query_key,
-            )
+        if (forced_query_key is not None and query_key != forced_query_key):
+            logger.warning("Llama đổi forced key %s thành %s; Python giữ key caller.", forced_query_key, query_key)
 
             query_key = forced_query_key
 
         # Query key phải tồn tại trong registry.
         try:
-            self._require_registered_query(
-                query_key
-            )
+            self._require_registered_query(query_key)
         except KeyError:
-            logger.warning(
-                "Llama tạo query_key ngoài allowlist: %s",
-                query_key,
-            )
+            logger.warning("Llama tạo query_key ngoài allowlist: %s", query_key)
 
-            return self._safe_fallback(
-                allowed_routes,
-                (
-                    "Router trả query_key ngoài allowlist."
-                ),
-                confidence=confidence,
-            )
+            return self._safe_fallback(allowed_routes, "Router trả query_key ngoài allowlist.", confidence=confidence)
 
         # Chỉ sau tất cả validation mới tạo RouteDecision SQL/hybrid.
         return RouteDecision(
@@ -997,21 +999,41 @@ class QuestionIntentRouter:
         """
         Tìm kiếm trong danh sách khai báo các mẫu truy vấn, có câu truy vấn nào có từ khoá là: query_key
         """
+        if query_key is not None:
+            try:
+                # Thử lấy query definition từ registry.
+                query = self.query_registry.get(query_key)
 
-        try:
-            # Lấy câu truy vấn được khai báo trước với từ khoá là: query_key
-            query= self.query_registry.get(query_key)
+            except KeyError:
+                # KeyError là lỗi business bình thường:
+                # query_key không được đăng ký.
+                #
+                # Phải giữ nguyên KeyError để caller có thể
+                # fallback documents.
+                logger.warning("Không có câu truy vấn nào được đăng ký với từ khóa: %s", query_key)
+                raise
 
-        except Exception as exception:
-            logger.error(f"Xảy ra lỗi trong lúc tìm kiếm câu truy vấn được đăng ký trước với từ khóa:{query_key} - {str(exception)}")
-            # Lỗi registry khác được mô tả rõ.
-            raise RuntimeError(f"Xảy ra lỗi khi tìm kiếm lệnh truy vấn với từ khoá: {query_key!r}.") from exception
-        
-        if query is None:
-            logger.warning("Câu truy vấn chưa được đăng ký với từ khóa: %s", query_key)
-            raise KeyError(f"Câu truy vấn chưa được đăng ký: {query_key!r}" )
+            except Exception as exception:
+                # Các lỗi khác mới được coi là lỗi hệ thống.
+                #
+                # Ví dụ:
+                # - registry bị hỏng;
+                # - cấu hình lỗi;
+                # - lỗi đọc file;
+                # - lỗi object nội bộ.
+                logger.exception("Lỗi khi tìm kiếm câu truy vấn đã đăng ký với từ khóa: %s", query_key)
 
-        return query
+                raise RuntimeError(f"Không thể tìm kiếm câu truy vấn đã đăng ý với từ khóa: {query_key!r}.") from exception
+
+            # Có implementation registry có thể trả None
+            # thay vì ném KeyError.
+            if query is None:
+                logger.warning("Câu truy vấn chưa được đăng ký từ khóa: %s", query_key)
+
+                raise KeyError(f"Câu truy vấn chưa được đăng ký với từ khóa: {query_key!r}.")
+
+            # Query tồn tại -> trả lại definition thật.
+            return query
 
     def _normalize_question(self, question: str) -> str:
         """
@@ -1239,28 +1261,71 @@ class QuestionIntentRouter:
 
     def _normalize_confidence(self, value: Any) -> float:
         """
-        Chuyển giá trị ngưỡng thành kiểu float và nằm trong [0,1].
+        Chỉ chấp nhận confidence thực sự nằm trong [0, 1].
 
-        Ví dụ:
-            "0.8" -> 0.8
-            2.0 -> 1.0
-            -1 -> 0.0
-            NaN -> 0.0
-            True -> 0.0
+        Giá trị bất thường -> 0.0,
+        không chuyển thành confidence cao.
         """
 
+        # bool là subclass của int trong Python.
         if isinstance(value, bool):
             return 0.0
 
         try:
+            # Chuyển sang float.
             numeric = float(value)
+
         except (TypeError, ValueError):
+            # Không chuyển được -> không tin router.
             return 0.0
 
+        # NaN hoặc Infinity -> không hợp lệ.
         if not math.isfinite(numeric):
             return 0.0
 
-        return min(1.0, max(0.0, numeric))
+        # Ngoài [0, 1] -> coi là invalid.
+        if not 0.0 <= numeric <= 1.0:
+            return 0.0
+
+        # Chỉ trả confidence hợp lệ.
+        return numeric
+
+    def _validate_parameter_names(self, *, query_key: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
+        """
+        Xác thực các tham số truyền vào SQL, tránh llama tạo các tham số giả  
+        Ví dụ:  
+        ```python
+        {
+            "query_key": "get_robot_status",
+            "parameters": {
+                "robot_id": "AGV-01",
+                "delete_database": true
+            }
+        }
+        ```
+        Tham số `delete_database` là tham số giả, có thể sql ko chạy nhưng vẫn nên thông báo khi llama tạo ra nó
+        """
+
+        # Lấy definition đã được đăng ký.
+        query_definition = self._require_registered_query(query_key)
+
+        # Lấy required parameters.
+        required = set(getattr(query_definition, "required_parameters", []) or [])
+
+        # Lấy optional parameters.
+        optional = set(getattr(query_definition, "optional_parameters", []) or [])
+
+        # Chỉ hai nhóm trên được phép xuất hiện.
+        allowed = required | optional
+
+        # Tìm parameter Llama tự tạo ngoài registry.
+        unknown = set(parameters) - allowed
+
+        if unknown:
+            raise ValueError("Router tạo parameter ngoài allowlist: " + ", ".join(sorted(unknown)))
+
+        # Trả dict đã kiểm tra.
+        return dict(parameters)
 
     def _minimum_sql_confidence(self) -> float:
         """

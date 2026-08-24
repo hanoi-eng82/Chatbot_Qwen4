@@ -35,7 +35,20 @@ class GenerationSource:
 
 class AnswerContextBuilder:
     """
-    Xây dựng context có giới hạn kích thước.
+    Nhận thông tin từ Document và SQL, sau đó biến dữ liệu thành văn bản cho LLAMA  
+    Ví dụ:  
+    ```python
+    [D1]
+    Quy trình Return In...
+
+    [D2]
+    Robot sau khi nhận pallet...
+
+    [SQL]
+    RobotId: AGV-01
+    Status: ERROR
+    Location: F3-29
+    ```
     """
 
     def __init__(self, settings: Settings) -> None:
