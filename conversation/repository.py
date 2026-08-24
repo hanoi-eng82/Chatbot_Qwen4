@@ -669,7 +669,9 @@ class ConversationRepository:
 
     async def get_summary_batch(self, *, conversation_id: UUID, tenant_id: str, user_id: str, keep_recent_turns: int, trigger_unsummarized_turns: int) -> tuple[str, int, int, list[ConversationMessage]] | None:
         """
-        Xác định có cần tổng hợp nội dung đoạn hội thoại không, và lấy message cần tóm tắt
+        Xác định có cần tổng hợp nội dung đoạn hội thoại không, và lấy message cần tóm tắt  
+        - keep_recent_turns (8): Là giữ lại nguyên văn 8 đoạn hỏi đáp gần nhất
+        - trigger_unsummarized_turns: Phải có bao nhiêu turn chưa summary thì mới gọi summarizer
         """
 
         async with self.session_factory() as session:
