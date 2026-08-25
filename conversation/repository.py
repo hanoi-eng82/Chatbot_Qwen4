@@ -440,7 +440,15 @@ class ConversationRepository:
             ]
 
             # --------------------------------------------------------------
-            # 3. Recent facts
+            # Lấy thông tin tin nhắn kèm theo metadata của nó
+            # [
+            #     {
+            #         "turn_no": 5,
+            #         "standalone_question": "Robot AGV-01 đang ở đâu?",
+            #         "route": "sql",
+            #         "query_key": "get_robot_location"
+            #     }
+            # ]
             # --------------------------------------------------------------
             fact_result = await session.execute(
                 text(
@@ -475,24 +483,28 @@ class ConversationRepository:
             fact_rows = list(fact_result.mappings().all())
             fact_rows.reverse()
 
-            raw_parameters = fact_rows["ParametersJson"]
+            recent_facts = []
+            for row in fact_rows:
+                # Giải mã chuỗi JSON an toàn
+                raw_params = row["ParametersJson"]
+                parsed_params = {}
+                
+                if raw_params:
+                    try:
+                        parsed_params = json.loads(raw_params)
+                    except json.JSONDecodeError:
+                        logger.warning(f"Bỏ qua JSON lỗi ở TurnNo {row['TurnNo']}: {raw_params}")
+                        parsed_params = {}
 
-            try:
-                parameters = json.loads(raw_parameters) if raw_parameters else {} 
-            except json.JSONDecodeError:
-                logger.warning(...)
-                parameters = {}
-
-            recent_facts = [
-                PreviousTurnFact(
+                # Đóng gói vào Object
+                fact_obj = PreviousTurnFact(
                     turn_no=int(row["TurnNo"]),
                     standalone_question=str(row["StandaloneQuestion"] or ""),
                     route=str(row["Route"] or ""),
-                    query_key=(str(row["QueryKey"]) if row["QueryKey"] is not None else None),
-                    parameters = parameters
+                    query_key=str(row["QueryKey"]) if row["QueryKey"] is not None else None,
+                    parameters=parsed_params  # Truyền dictionary đã xử lý xong vào đây
                 )
-                for row in fact_rows
-            ]
+                recent_facts.append(fact_obj)
 
             return ConversationContext(
                 summary=summary,
@@ -671,30 +683,40 @@ class ConversationRepository:
         """
         Xác định có cần tổng hợp nội dung đoạn hội thoại không, và lấy message cần tóm tắt  
         - keep_recent_turns (8): Là giữ lại nguyên văn 8 đoạn hỏi đáp gần nhất
-        - trigger_unsummarized_turns: Phải có bao nhiêu turn chưa summary thì mới gọi summarizer
+        - trigger_unsummarized_turns: Phải có bao nhiêu turn chưa summary thì mới gọi summarizer  
+        Hàm trả về:  
+        - summary: Nội dung tổng hợp của đoạn hội thoại
+        - summary_up_to: Nội dung summary đang đến turn số mấy
+        - target: Lần này muốn summary đến turn `target`
+        - list_mesage: Nội dung của các câu hỏi từ `summary_up_to` đến `target` để dùng cho việc summary
         """
+        # ---------------------------------------------------------
+        # Validate cấu hình.
+        # ---------------------------------------------------------
+        if keep_recent_turns < 1:
+            raise ValueError("Cấu hình số lượng tin nhắn giữ nguyên cần phải lớn hơn 1")
+
+        if trigger_unsummarized_turns < 1:
+            raise ValueError("Cấu hình số lượng tin nhắn cần tổng hợp phải lớn hơn 1")
+
+        # Trigger phải lớn hơn số turn muốn giữ. Nếu không, rất dễ kích hoạt summary nhưng không có turn nào thực sự cần summary.
+        if (trigger_unsummarized_turns <= keep_recent_turns):
+            raise ValueError("Cấu hình số lượng tin nhắn cần tổng hợp phải lớn hơn số lượng tin nhắn giữ nguyên")
 
         async with self.session_factory() as session:
+
+            #  Lấy nội dung tổng hợp của đoạn hội thoại (nếu có)
             state_result = await session.execute(
                 text(
                     """
                     SELECT
-                        C.Summary,
-                        C.SummaryUpToTurn,
-                        ISNULL(X.MaxCompletedTurn, 0) AS MaxCompletedTurn
-                    FROM dbo.ChatConversation AS C
-                    OUTER APPLY
-                    (
-                        SELECT MAX(T.TurnNo) AS MaxCompletedTurn
-                        FROM dbo.ChatTurn AS T
-                        WHERE
-                            T.ConversationId = C.ConversationId
-                            AND T.Status = 'completed'
-                    ) AS X
+                        Summary,
+                        SummaryUpToTurn
+                    FROM dbo.ChatConversation
                     WHERE
-                        C.ConversationId = :conversation_id
-                        AND C.TenantId = :tenant_id
-                        AND C.UserId = :user_id;
+                        ConversationId = :conversation_id
+                        AND TenantId = :tenant_id
+                        AND UserId = :user_id;
                     """
                 ),
                 {
@@ -705,21 +727,60 @@ class ConversationRepository:
             )
 
             state = state_result.mappings().first()
+            
             if state is None:
-                raise ConversationNotFoundError("Không tìm thấy conversation.")
+                raise ConversationNotFoundError("Không tìm thấy đoạn hội thoại cần tổng hợp.")
 
+            old_summary = str(state["Summary"] or "")
             summary_up_to = int(state["SummaryUpToTurn"])
-            max_completed = int(state["MaxCompletedTurn"])
 
-            unsummarized = max_completed - summary_up_to
-            if unsummarized < trigger_unsummarized_turns:
+            # Lấy các đoạn tin nhắn có trạng thái đã hoàn thành (summary không sử dụng những tin nhắn failed)
+            turns_result = await session.execute(
+                text(
+                    """
+                    SELECT
+                        T.TurnNo
+                    FROM dbo.ChatTurn AS T
+                    WHERE
+                        T.ConversationId = :conversation_id
+                        AND T.Status = 'completed'
+                        AND T.TurnNo > :summary_up_to
+                    ORDER BY
+                        T.TurnNo ASC;
+                    """
+                ),
+                {
+                    "conversation_id": conversation_id,
+                    "summary_up_to": summary_up_to,
+                },
+            )
+
+            completed_turns = [
+                int(row["TurnNo"])
+                for row
+                in turns_result.mappings().all()
+            ]
+
+            # Nếu số lượng tin nhắn có trạng thái hoàn thành ít hơn ngưỡng ta cần summary thì bỏ qua, không cần summary
+            if ( len(completed_turns) < trigger_unsummarized_turns ):
                 return None
 
-            # Luôn giữ một số turn mới nguyên văn.
-            target = max_completed - keep_recent_turns
-            if target <= summary_up_to:
+            # Lấy số turn cần giữ nguyên văn để đưa vào nội dung chat. Ví dụ:
+            # completed_turns =[11, 12, 15, 16, 20, 21, 24, 30]
+            # keep_recent_turns = 3 --> turns cần giữ: [21, 24, 30]
+            # turns summary: [11, 12, 15, 16, 20]
+
+            turns_to_summarize = completed_turns[:-keep_recent_turns]
+
+            # Nếu không có turn nào cần summary thì bỏ qua
+            if not turns_to_summarize:
                 return None
 
+            # Lấy lượt cuối cùng mà summary mới bao phủ.
+            target = turns_to_summarize[-1]
+
+            # LẤy các đoạn tin nhắn từ summary_up_to đến target để summary mới
+            # Vì hội thoại đã summary đến lượt hỏi đáp `summary_up_to`, nên giờ ta cần summary mới từ đoạn cũ trước đó là `summary_up_to` cho đến lượt hỏi đáp `target`
             message_result = await session.execute(
                 text(
                     """
@@ -728,14 +789,15 @@ class ConversationRepository:
                         M.Role,
                         M.Content,
                         M.CreatedAt
+
                     FROM dbo.ChatMessage AS M
                     INNER JOIN dbo.ChatTurn AS T
                         ON T.TurnId = M.TurnId
                     WHERE
                         M.ConversationId = :conversation_id
-                        AND M.TurnNo > :summary_up_to
-                        AND M.TurnNo <= :target
                         AND T.Status = 'completed'
+                        AND T.TurnNo > :summary_up_to
+                        AND T.TurnNo <= :target
                     ORDER BY
                         M.TurnNo ASC,
                         M.CreatedAt ASC;
@@ -747,35 +809,52 @@ class ConversationRepository:
                     "target": target,
                 },
             )
-
+            # Chuyển đổi tất cả list tin nhắn lấy được từ DB sang danh sách phù hợp
             messages = [
                 ConversationMessage(
                     turn_no=int(row["TurnNo"]),
                     role=str(row["Role"]),
-                    content=str(row["Content"]),
+                    content=str(["Content"])
                 )
                 for row in message_result.mappings().all()
             ]
 
+            # Nếu không có đoạn tin nhắn nào cần để summary thì bỏ qua
             if not messages:
                 return None
 
+            # Trả về dữ liệu cho việc chuẩn bị gọi llama để summary nội dung hội thoại
             return (
-                str(state["Summary"] or ""),
+                old_summary,
                 summary_up_to,
                 target,
                 messages,
             )
 
+
     async def update_summary_optimistic(self, *, conversation_id: UUID, tenant_id: str, user_id: str, expected_summary_up_to: int, new_summary_up_to: int, new_summary: str) -> bool:
         """
-        Chỉ update nếu SummaryUpToTurn vẫn đúng bằng expected value.
-        Nếu worker khác đã cập nhật trước, rowcount=0 và ta bỏ kết quả cũ.
+        Cập nhật nội dung tổng hợp đoạn hội thoại nếu nội dung này trong DB vẫn đúng với trạng thái mà worker này đã đọc trước đó.  
+        Nếu có 1 worker khác đã cập nhật, thì trạng thái sẽ thay đổi, không đúng với trạng thái mà worker này đã đọc trước đó thì không cập nhật  
+        Ví dụ: Tôi đã tạo summary mới dựa trên giả định rằng summary cũ của DB đang ở Turn 10. Nếu DB vẫn ở Turn 10 thì hãy cập nhật lên Turn 17.
         """
-        if new_summary_up_to <= expected_summary_up_to:
-            raise ValueError(
-                "new_summary_up_to phải lớn hơn expected."
-            )
+        if expected_summary_up_to < 0:
+            raise ValueError("expected_summary_up_to phải >= 0.")
+
+        if (new_summary_up_to <= expected_summary_up_to):
+            raise ValueError("new_summary_up_to phải lớn hơn expected_summary_up_to.")
+
+        if not isinstance(new_summary, str):
+            raise TypeError("new_summary phải là string.")
+
+        new_summary = new_summary.strip()
+
+        if not new_summary:
+            raise ValueError("new_summary không được rỗng.")
+
+        # Có thể đặt giới hạn theo DB/schema của bạn.
+        if len(new_summary) > 50_000:
+            raise ValueError("new_summary quá dài.")
 
         async with self.session_factory() as session:
             async with session.begin():
@@ -787,6 +866,8 @@ class ConversationRepository:
                             Summary = :new_summary,
                             SummaryUpToTurn = :new_summary_up_to,
                             UpdatedAt = SYSUTCDATETIME()
+                        OUTPUT
+                            inserted.ConversationId
                         WHERE
                             ConversationId = :conversation_id
                             AND TenantId = :tenant_id
@@ -803,5 +884,7 @@ class ConversationRepository:
                         "expected_summary_up_to": expected_summary_up_to,
                     },
                 )
+                # Lấy id hội thoại được trả về từ output
+                updated_id = result.scalar_one_or_none()
 
-                return result.rowcount == 1
+                return updated_id is not None

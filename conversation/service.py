@@ -94,18 +94,14 @@ class ChatService:
             )
 
             # --------------------------------------------------------------
-            # 4. Resolve câu hỏi phụ thuộc history.
+            # Xử lý câu hỏi, xem câu hỏi có cần phụ thuộc vào lịch sử hội thoại không
             # --------------------------------------------------------------
-            standalone_question = await self.question_resolver.resolve(
-                question=request.question,
-                context=context,
-            )
+            standalone_question = await self.question_resolver.resolve(question=request.question, context=context)
 
             # --------------------------------------------------------------
-            # 5. Chuyển ChatRequest -> QuestionRequest hiện tại của RAG.
+            # Chuyển ChatRequest -> QuestionRequest hiện tại của RAG.
             # --------------------------------------------------------------
-            # Không truyền request_id/conversation_id vào RAG core vì core
-            # không cần biết storage conversation.
+            # Không truyền request_id/conversation_id vào RAG core vì core không cần biết storage conversation.
             rag_request = QuestionRequest(
                 question=standalone_question,
                 tenant_id=request.tenant_id,
@@ -117,15 +113,12 @@ class ChatService:
             )
 
             # --------------------------------------------------------------
-            # 6. Gọi pipeline hiện tại:
-            #    router -> documents/sql/hybrid -> generation.
+            # Gọi pipeline hiện tại: router -> documents/sql/hybrid -> generation.
             # --------------------------------------------------------------
-            response: QuestionResponse = (
-                await self.question_answering_service.answer_question(rag_request)
-            )
+            response: QuestionResponse = await self.question_answering_service.answer_question(rag_request)
 
             # --------------------------------------------------------------
-            # 7. Lấy metadata SQL nếu response có.
+            # Lấy metadata SQL nếu response có.
             # --------------------------------------------------------------
             query_key: str | None = None
             parameters: dict[str, Any] | None = None
@@ -147,7 +140,7 @@ class ChatService:
             response_json = self._serialize_question_response(response)
 
             # --------------------------------------------------------------
-            # 9. Save completed turn + assistant answer atomically.
+            # Save completed turn + assistant answer atomically.
             # --------------------------------------------------------------
             await self.conversation_repository.complete_turn(
                 turn=turn,
@@ -162,7 +155,7 @@ class ChatService:
             )
 
             # --------------------------------------------------------------
-            # 10. Rolling summary.
+            # Rolling summary.
             # --------------------------------------------------------------
             # Chỉ chạy khi tới ngưỡng. Nếu summarizer lỗi, implementation của
             # nó sẽ log + return False, không làm mất câu trả lời chính.
@@ -201,14 +194,7 @@ class ChatService:
             )
             raise
 
-    async def _best_effort_fail_turn(
-        self,
-        *,
-        turn_id,
-        tenant_id: str,
-        user_id: str,
-        error_code: str,
-    ) -> None:
+    async def _best_effort_fail_turn(self, *, turn_id, tenant_id: str, user_id: str, error_code: str) -> None:
         """Cố mark failed nhưng không che mất exception gốc."""
         try:
             # shield giúp cleanup có cơ hội chạy ngay cả khi task ngoài bị cancel.

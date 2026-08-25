@@ -34,7 +34,7 @@ class PreviousTurnFact:
     standalone_question: str
     route: str
     query_key: str | None
-    parameters: str | None
+    parameters: dict | None
 
 
 @dataclass(frozen=True, slots=True)
