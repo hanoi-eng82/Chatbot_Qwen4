@@ -123,18 +123,18 @@ git commit --amend --reset-author --no-edit
 
 Ta tạo bảng `ChatConversation`  
 
-| Field                  | Ý nghĩa                         |
-| ---------------------- | ------------------------------- |
-| ConversationId         | ID duy nhất của cửa sổ hội thoại|
-| TenantId               | Công ty sở hữu conversation     |
-| UserId                 | Người tạo conversation này      |
-| Title                  | Tiêu đề hội thoại               |
-| Summary                | Tóm tắt lịch sử hội thoại cũ    |
-| SummaryUpToTurn        | Summary đã bao phủ tới turn nào |
-| NextTurnNo             | Turn tiếp theo sẽ là giá trị nào|
-| CreatedAt              | thời gian tạo                   |
-| UpdatedAt              | cập nhật cuối                   |
-| RowVersion             | Phiên bản của đoạn hội thoại    |
+| Field                  | Ý nghĩa                          |
+| ---------------------- | -------------------------------  |
+| ConversationId         | ID duy nhất của cửa sổ hội thoại |
+| TenantId               | Công ty sở hữu conversation      |
+| UserId                 | Người tạo conversation này       |
+| Title                  | Tiêu đề hội thoại                |
+| Summary                | Tóm tắt lịch sử hội thoại cũ     |
+| SummaryUpToTurn        | Nội dung tóm tắt đã tới lượt nào |
+| NextTurnNo             | Lượt tiếp theo sẽ là bao nhiêu   |
+| CreatedAt              | thời gian tạo                    |
+| UpdatedAt              | cập nhật cuối                    |
+| RowVersion             | Phiên bản của đoạn hội thoại     |
 
 
 ```SQL
