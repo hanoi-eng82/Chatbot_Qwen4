@@ -73,10 +73,7 @@ async def create_conversation(body: CreateConversationRequest, container: AppCon
 
 
 @app.post("/api/v1/chat")
-async def chat(
-    body: ChatRequest,
-    container: AppContainer = Depends(get_container),
-):
+async def chat(body: ChatRequest, container: AppContainer = Depends(get_container)):
     """
     Endpoint chat multi-turn.
 
