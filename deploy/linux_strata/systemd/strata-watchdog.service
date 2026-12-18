@@ -1,0 +1,8 @@
+[Unit]
+Description=Kiểm tra /health của Strata, khởi động lại khi hỏng 3 lần liên tiếp
+After=strata.service
+
+[Service]
+Type=oneshot
+Environment=AI_ROOT=__AI_ROOT__
+ExecStart=/usr/bin/python3 __AI_ROOT__/bin/strata_watchdog.py

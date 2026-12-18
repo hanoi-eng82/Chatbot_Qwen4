@@ -1,0 +1,69 @@
+# =============================================================================
+# docker-compose.yml – Embedding (CHỈ CPU) + Qdrant server cho chatbot
+#
+# Chạy trên máy Ubuntu 172.16.34.102 – máy đang chạy Strata (Qwen4) trên GPU.
+#
+#   chatbot-embed  : llama-server + Qwen3-Embedding (tệp GGUF), cổng 8001.
+#                    Image ":server" là bản CHỈ CPU -> không cấp phát VRAM,
+#                    không ảnh hưởng Strata đang dùng gần hết GPU.
+#   chatbot-qdrant : Qdrant server, cổng 6333 (API + trang xem dữ liệu /dashboard).
+#
+# Bản GPU (tuỳ chọn, khi máy có card NVIDIA còn trống): docker-compose.gpu.yml
+# ghi đè dịch vụ embed; bật bằng dòng COMPOSE_FILE trong .env (xem .env.example, mục 6).
+#
+# Cách dùng (chi tiết: docs/HUONG_DAN_EMBEDDING_LINUX.md):
+#   cp .env.example .env && nano .env     # điền khoá, tên tệp model, số luồng CPU
+#   docker compose up -d                  # chạy nền; tự chạy lại khi khởi động máy
+#   docker compose ps                     # trạng thái
+#   docker compose logs -f embed          # nhật ký embedding (Ctrl+C để thoát xem)
+#   docker compose stop                   # dừng (dữ liệu vẫn giữ trong qdrant_storage/)
+#
+# Tệp này để dòng kiểu Linux (LF) vì chạy trên Ubuntu.
+# =============================================================================
+name: chatbot-embed
+
+services:
+  # ---------------------------------------------------------------------------
+  # Server embedding: biến văn bản thành vector. Chatbot gọi khi NẠP tài liệu
+  # (hàng loạt) và khi HỎI (một vector cho mỗi câu hỏi).
+  # ---------------------------------------------------------------------------
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server      # bản CPU. Bản GPU: docker-compose.gpu.yml
+    container_name: chatbot-embed
+    restart: unless-stopped                       # tự chạy lại khi lỗi / khởi động máy
+    ports:
+      - "8001:8080"                               # máy khác gọi http://172.16.34.102:8001/v1
+    volumes:
+      - ./models:/models:ro                       # thư mục chứa tệp .gguf (chỉ đọc)
+    cpus: ${EMBED_CPUS:-8}                        # số nhân CPU tối đa container được dùng
+    # Tham số giống server embedding trên Windows (scripts/model_servers/start.py):
+    #   --embedding --pooling last : chế độ embedding của Qwen3-Embedding
+    #   -c / -b / -ub              : độ dài ngữ cảnh và kích thước lô; -ub phải >= độ dài
+    #                                một đoạn vì mỗi đoạn được xử lý trọn trong một lô
+    #   -t / -tb                   : số luồng CPU (embedding chủ yếu dùng -tb)
+    #   -ngl 0                     : không đưa lớp nào lên GPU
+    command: >
+      -m /models/${EMBED_MODEL_FILE:?Hay dien EMBED_MODEL_FILE trong .env}
+      --host 0.0.0.0 --port 8080
+      --api-key ${EMBED_API_KEY:?Hay dien EMBED_API_KEY trong .env}
+      --embedding --pooling last
+      -ngl 0
+      -c ${EMBED_CONTEXT:-4096} -b ${EMBED_CONTEXT:-4096} -ub ${EMBED_CONTEXT:-4096}
+      -t ${EMBED_THREADS:-8} -tb ${EMBED_THREADS:-8}
+
+  # ---------------------------------------------------------------------------
+  # Qdrant server: lưu vector + nội dung từng đoạn (payload). Nhiều chương trình
+  # dùng chung được (chatbot ingest và chatbot api chạy cùng lúc).
+  # Trang xem dữ liệu: http://172.16.34.102:6333/dashboard
+  # ---------------------------------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: chatbot-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"                               # REST API + dashboard
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?Hay dien QDRANT_API_KEY trong .env}
+    volumes:
+      - ./qdrant_storage:/qdrant/storage          # dữ liệu (sao lưu thư mục này khi đã dừng)
+      - ./qdrant_snapshots:/qdrant/snapshots      # bản chụp tạo từ dashboard (tab Snapshots)
