@@ -45,7 +45,7 @@ cd "D:\8. Project\AI_chatbot"
 
 | Thành phần | Chạy ở đâu | Vai trò |
 | --- | --- | --- |
-| Qwen4-35B-A3B qua **Strata** | Máy Ubuntu `172.16.34.102:8068` | Viết câu trả lời, viết lại câu hỏi, tự gọi công cụ |
+| Qwen4-35B-A3B qua **Strata** | Máy Ubuntu `172.16.34.102:8068` (cài/vận hành: [HUONG_DAN_STRATA_LINUX.md](HUONG_DAN_STRATA_LINUX.md)) | Viết câu trả lời, viết lại câu hỏi, tự gọi công cụ |
 | **Qwen3-Embedding** (llama-server, cổng 8001) | Máy **local** hoặc máy **remote** | Biến văn bản thành vector để tìm theo nghĩa |
 | **Qwen3-Reranker** (llama-server, cổng 8002) | Cùng máy với embedding | Chấm lại mức liên quan, giữ đoạn tốt nhất |
 | **Qdrant** | Trong chatbot (tệp ở `data/qdrant`) hoặc Qdrant server | Lưu vector và tìm kiếm |
@@ -57,10 +57,12 @@ cd "D:\8. Project\AI_chatbot"
 
 | Tên | Máy | Dùng ở đâu |
 | --- | --- | --- |
-| `local` | Máy chạy chatbot (hiện là laptop RTX 2050 4 GB) | `EMBED_TARGET=local` trong `.env`; `CHON_MAY = "local"` trong `scripts\model_servers\config.py` |
+| `local` | Máy chạy chatbot (ví dụ là laptop RTX 2050 4 GB) | `EMBED_TARGET=local` trong `.env`; `CHON_MAY = "local"` trong `scripts\model_servers\config.py` |
 | `remote` | Máy để bàn `172.16.34.250` (RTX 3060 12GB VRAM) | `EMBED_TARGET=remote`; `CHON_MAY = "remote"` |
 
-Nếu máy chạy `chatbot` cũng là `remote` thì `local` với `remote` là 1.  
+Nếu máy chạy `chatbot` cũng là `remote` thì `local` với `remote` là 1. Sự khác nhau giữa `local` và `remote` là như sau:  
+- `local`: Thường là máy cá nhân, nó sẽ yếu, các model trong cùng 1 máy local sẽ là gọi nhau thông qua địa chỉ `127.0.0.1: port`, ta cấu hình địa chỉ là `127.0.0.1` để chỉ lắng nghe nội bộ với nhau  
+- `remote`: Thường là máy tính cấu hình mạnh, model chạy trên máy này cùng dải mạng với model khác, các model gọi nhau thông qua ip riêng, và ta phải cấu hình địa chỉ `0.0.0.0` để các máy khác có thể gọi tới nó
 
 ### 1.3. Luồng xử lý
 
@@ -119,6 +121,12 @@ AI_chatbot/
 │  ├─ docker-compose.yml    hai container chatbot-embed (cổng 8001), chatbot-qdrant (cổng 6333)
 │  ├─ .env.example          khoá, tệp model, số luồng CPU
 │  └─ bench_embed.py        đo tốc độ embedding, ước tính thời gian nạp
+├─ deploy/linux_strata/    chạy trên máy Ubuntu: Qwen4 bằng Strata + systemd, script Python (mục 6.11)
+│  ├─ config.py            ← tệp cần sửa của bộ script (cài ở đâu, LAN, benchmark...)
+│  ├─ install.py, start.py, stop.py, health.py, lan_on.py, key_show.py, chatbot_env.py ...
+│  ├─ bin/                 script chạy dưới systemd (chép sang /opt/ai/bin)
+│  ├─ systemd/             unit strata.service, watchdog, exporter
+│  └─ config/              bản mẫu strata.conf, run-defaults.json
 ├─ src/chatbot/             mã nguồn (giải thích ở mục 13)
 ├─ tests/                   kiểm thử tự động: .\.venv\Scripts\pytest -q
 ├─ Documents/               tài liệu gốc – KHÔNG đưa lên git
@@ -138,7 +146,7 @@ Làm **đúng thứ tự** các bước dưới đây. Bước nào ghi "máy re
 
 - Windows 10/11, **Python 3.13** (kiểm tra: `py -0p` có dòng `-V:3.13`). Không dùng 3.14: torch/Docling chưa chắc có bản cho 3.14.
 - **ODBC Driver 18 for SQL Server** và **SQL Server** (Express là đủ) + **SSMS** để chạy script SQL.
-- Mở trình duyệt vào `http://172.16.34.102:8068/health` (địa chỉ của Qwen4 đang chạy) thấy `"status": "ok"` (Strata đang chạy).
+- Mở trình duyệt vào `http://172.16.34.102:8068/health` (địa chỉ của Qwen4 đang chạy) thấy `"status": "ok"` (Strata đang chạy). Chưa có Strata: cài theo [HUONG_DAN_STRATA_LINUX.md](HUONG_DAN_STRATA_LINUX.md), cuối cùng `sudo python3 chatbot_env.py` in sẵn `LLM_BASE_URL`, `LLM_MODEL`, `API_KEY` cho `.env`.
 - Ổ đĩa trống ~10 GB (thư viện ~5 GB, model bản 0.6B (Dành cho máy local yếu) ~1,2 GB, dữ liệu). Máy remote dùng model 4B (Dành cho máy remote cấu hình mạnh) cần thêm ~13 GB lúc tải.
 - Chép thư mục dự án sang máy muốn chạy. Không cần chép `.venv`, `data`, `logs`, `models`, `tools` (tạo/tải lại được).
 
@@ -1217,6 +1225,22 @@ Thư mục ngày cũ hơn `LOG_KEEP_DAYS` ngày (`.env`, mặc định 30; `0` =
 
 Cần sao lưu: `.env`, `config/`, `prompts/`, `eval/`, CSDL `Chatbot` (SSMS → Back Up). Không cần: `data/` (nạp lại được từ `Documents/`), `models/`, `tools/`, `.venv/` (tải/tạo lại được).
 
+### 6.11. Qwen4 (Strata) trên máy Linux 172.16.34.102
+
+Model trả lời Qwen4-35B-A3B chạy bằng Strata trên máy Ubuntu, dưới systemd (user dịch vụ `aisvc`, thư mục `/opt/ai`). Bộ script quản trị viết bằng **Python** (không tham số dòng lệnh, cấu hình trong `config.py`): `deploy\linux_strata\`, chép sang máy Linux ở `~/chatbot-strata`.
+
+**Hướng dẫn đầy đủ: [HUONG_DAN_STRATA_LINUX.md](HUONG_DAN_STRATA_LINUX.md)** – cài mới, chuyển từ bộ `.sh` cũ của dự án Qwen4, nối chatbot (`lan_on.py`, `chatbot_env.py`), API key, đổi cấu hình/cổng, benchmark, giám sát, xử lý lỗi. Đọc màn hình Monitor: [STRATA_MONITOR.md](STRATA_MONITOR.md).
+
+Ba dòng `.env` của chatbot phải khớp với Strata:
+
+| `.env` | Lấy ở máy Linux |
+| --- | --- |
+| `LLM_BASE_URL=http://172.16.34.102:8068/v1` | IP máy + `STRATA_PORT` trong `/opt/ai/config/strata.conf` |
+| `LLM_MODEL=qwen4-35b-a3b-balanced` | dòng `GET /v1/models OK ...` của `sudo python3 health.py` |
+| `API_KEY=...` | `sudo python3 key_show.py` (đổi key bằng `key_new.py` thì phải sửa dòng này) |
+
+Strata trả lời **một request mỗi lúc**: nhiều người hỏi cùng lúc thì xếp hàng. `restart.py`, `key_new.py`, `lan_on.py` ngắt câu trả lời đang chạy – làm lúc ít người dùng.
+
 ---
 
 ## 7. Tinh chỉnh chất lượng
@@ -1865,7 +1889,7 @@ Thêm lĩnh vực mới vào trong ngoặc, ví dụ `..., độ rung, ngưỡng
 | Triệu chứng | Nguyên nhân thường gặp | Cách sửa |
 | --- | --- | --- |
 | `chatbot` không nhận lệnh | Chưa kích hoạt `.venv` | `.\.venv\Scripts\Activate.ps1` hoặc gõ `.\.venv\Scripts\chatbot` |
-| `[LỖI] Qwen4 (Strata)` | Máy Ubuntu tắt / Strata chưa chạy / sai `API_KEY` | Mở `http://172.16.34.102:8068/health` trong trình duyệt |
+| `[LỖI] Qwen4 (Strata)` | Máy Ubuntu tắt / Strata chưa chạy / sai `API_KEY` | Mở `http://172.16.34.102:8068/health` trong trình duyệt; trên máy Linux `sudo python3 health.py`, `lan_status.py`, `key_show.py` ([HUONG_DAN_STRATA_LINUX.md, mục 17](HUONG_DAN_STRATA_LINUX.md#17-xử-lý-lỗi)) |
 | Hỏi bị lỗi `Collection 'docs__...' doesn't exist` / `CollectionMissingError` (API trả 503); `chatbot check` báo `Qdrant ... chưa có collection` | Chưa nạp vào Qdrant đang dùng, hoặc máy hỏi và máy nạp khác tên model embedding (`LOCAL_/REMOTE_EMBED_MODEL` quyết định tên collection) hay khác `QDRANT_URL` | Đọc `Collection đang có:` trong thông báo: có collection model khác → sửa tên model trong `.env` cho giống máy nạp; trống → `chatbot ingest`. Embedding ở Linux: `HUONG_DAN_EMBEDDING_LINUX.md` mục 14 |
 | `[LỖI] Embedding` hoặc `Rerank`: Connection error | Chưa chạy `scripts\model_servers\start.py` trên máy `EMBED_TARGET` | Chạy script; xem `logs\<ngày>\embed-server.log` |
 | Embedding/Rerank lỗi `401` | `EMBED_API_KEY` khác khoá của server (`API_KEY` trong `scripts\model_servers\config.py` của máy chạy server) | Dùng cùng một khoá |

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import grp
 import hashlib
+import json
 import os
 import pwd
 import re
@@ -399,7 +400,6 @@ def health_report() -> int:
     else:
         status, _, body = sl.http_get(url + "/v1/models", key, timeout=10)
         if status == 200:
-            import json
             ids = [m.get("id", "?") for m in json.loads(body or b"{}").get("data", [])]
             print("OK " + ", ".join(ids))
         else:
